@@ -97,7 +97,7 @@ formatter = "long"
 filename = ""
 
 [logging.loggers.PySeq]
-level = "INFO"
+level = "DEBUG"
 handlers = []
 propagate = false
 

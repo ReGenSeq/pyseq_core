@@ -122,12 +122,8 @@ class BaseSystem(ABC):
                         LOGGER.warning(
                             f"{self.name} :: Task {id} :: {description} cancelled"
                         )
-                except Exception:
-                    # Check the task status
-                    task_exception = self._current_task.exception()
-                    LOGGER.exception(
-                        f"{self.name} :: Task {id} :: {description}: {task_exception}"
-                    )
+                except Exception as e:
+                    LOGGER.exception(f"{self.name} :: Task {id} :: {description}: {e}")
 
             # Remove the task from the queue dict
             self._queue_dict.pop(id)
@@ -661,7 +657,7 @@ class BaseFlowCell(BaseSystem):
         description = f"Start protocol {name}"
         return self.add_task(description, self._update_protocol_name, name)
 
-    def _update_protocol_name(self, name: str):
+    async def _update_protocol_name(self, name: str):
         self._protocol_name = name
         self._protocol_cycle = 0
 
@@ -673,9 +669,9 @@ class BaseFlowCell(BaseSystem):
             )
             self.add_task(description, self._update_protocol_cycle)
 
-    def _update_protocol_cycle(self):
+    async def _update_protocol_cycle(self):
         self._protocol_cycle += 1
-
+        
     async def _hold(self, duration):
         """Async hold for specified duration in minutes."""
 
@@ -1128,7 +1124,7 @@ class BaseSequencer(BaseSystem):
                 fc.pause()
         # Load new experiment
         description = "Load new experiment"
-        self.add_task(description, self._new_experiment, fc_names, exp_config_path)
+        self.add_task(description, self._new_experiment, fc_names, exp_config_path, exp_name)
 
     async def _new_experiment(
         self, fc_names: Union[str, int], exp_config_path: str, exp_name: str = ""
