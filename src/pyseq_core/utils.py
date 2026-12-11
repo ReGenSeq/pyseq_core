@@ -112,6 +112,7 @@ if os.environ.get("PYTEST_VERSION") is not None and ("test" in machine_name):
         all_settings = yaml.safe_load(f)  # Machine config
         machine_name = all_settings["name"]
         HW_CONFIG = all_settings[machine_name]
+        HW_CONFIG["name"] = machine_name
 
 
 def deep_merge(src_dict: dict, dst_dict: dict) -> dict:

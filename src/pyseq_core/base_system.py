@@ -531,6 +531,15 @@ class BaseFlowCell(BaseSystem):
     _protocol_cycle: int = field(default=1)
 
     @property
+    def position(self) -> str:
+        """Key of this flow cell in `BaseSequencer.flowcells` (e.g. "A").
+
+        `name` may be a longer hardware config name such as "FlowCellA";
+        use `position` whenever indexing flow cell dictionaries.
+        """
+        return self.name[-1:]
+
+    @property
     def Pump(self) -> BasePump:
         """Abstract property for the pump."""
         return self.instruments.get("Pump", None)
@@ -696,7 +705,7 @@ def get_roi(func):
         if isinstance(roi, list) and len(roi) == 0 and len(kwargs) == 0:
             # image/expose/focus ROIs listed on flowcells
             for fc in self._get_systems_list(flowcells):
-                func(self, roi, fc.name)
+                func(self, roi, fc.position)
             return
         elif not isinstance(roi, list) and len(kwargs) == 0:
             # put single ROI in list
@@ -753,6 +762,11 @@ class BaseSequencer(BaseSystem):
 
         # Connect microscope to flow cells
         for fc in self._flowcells.keys():
+            if self._flowcells[fc].position != fc:
+                raise ValueError(
+                    f"Flow cell {self._flowcells[fc].name} has position "
+                    f"{self._flowcells[fc].position!r} but is keyed as {fc!r}"
+                )
             self._flowcells[fc]._roi_to_microscope = self._microscope._from_flowcell
             self._flowcells[fc]._reservation_system = rez_sys
             # self._enable[fc] = True
@@ -799,7 +813,7 @@ class BaseSequencer(BaseSystem):
         task_ids = []
         for fc in fc_:
             if pump_command is None:
-                kwargs.update({"flowcell": fc.name})
+                kwargs.update({"flowcell": fc.position})
                 pump_command = PumpCommand(**kwargs)
             pump_kwargs = pump_command.model_dump()
             del pump_kwargs["flowcell"]
@@ -865,7 +879,7 @@ class BaseSequencer(BaseSystem):
         task_ids = []
         for fc in fc_:
             if temperature_command is None:
-                kwargs.update({"flowcell": fc.name})
+                kwargs.update({"flowcell": fc.position})
                 temperature_command = TemperatureCommand(**kwargs)
             temperature_kwargs = temperature_command.model_dump()
             del temperature_kwargs["flowcell"]
@@ -1091,7 +1105,9 @@ class BaseSequencer(BaseSystem):
                 was_roi_added.append(False)
         # Wake up flowcells waiting for ROIs if no errors
         if all(was_roi_added):
-            self.run_now(f"Notify {len(was_all_added)} ROIs added", self._roi_manager.notify)
+            self.run_now(
+                f"Notify {len(was_roi_added)} ROIs added", self._roi_manager.notify
+            )
         else:
             LOGGER.warning("Error adding ROIs, see log")
 
@@ -1137,7 +1153,7 @@ class BaseSequencer(BaseSystem):
 
         # Add reagents from experiment config to flowcells
         for fc in flowcells:
-            self._reagents_manager.add_from_config(fc.name, exp_config)
+            self._reagents_manager.add_from_config(fc.position, exp_config)
 
         # Add ROIs from experiment config to flowcels
         roi_path = Path(exp_config["experiment"].get("roi_path", "."))
@@ -1152,7 +1168,9 @@ class BaseSequencer(BaseSystem):
         for fc in flowcells:
             protocol = read_protocol(exp_config["experiment"]["protocol_path"])
             try:
-                fprotocol[fc.name] = format_protocol(fc.name, protocol, exp_config)
+                fprotocol[fc.position] = format_protocol(
+                    fc.position, protocol, exp_config
+                )
                 continue_new_experiment.append(True)
             except RuntimeError:
                 continue_new_experiment.append(False)
@@ -1160,7 +1178,7 @@ class BaseSequencer(BaseSystem):
         if all(continue_new_experiment):
             # Check if reagents are needed
             for fc in flowcells:
-                missing_reagents = need_reagents(fprotocol[fc.name], fc.reagents)
+                missing_reagents = need_reagents(fprotocol[fc.position], fc.reagents)
                 if missing_reagents > 0:
                     LOGGER.error(
                         f"Missing {missing_reagents} reagents for flowcell {fc.name}"
@@ -1185,14 +1203,17 @@ class BaseSequencer(BaseSystem):
             # Check if ROIs needed -> wait for ROIs if none in config
             for fc in flowcells:
                 # if not check_for_rois(fprotocol[fc.name]) and len(fc.ROIs) == 0:
-                if not check_for_rois(fprotocol[fc.name]):
+                if not check_for_rois(fprotocol[fc.position]):
                     await self._roi_manager.wait_for_rois(fc.position)
 
             # Add steps from protocol to queues
             for fc in flowcells:
                 description = f"Queue protocol on {fc.name}"
                 self.add_task(
-                    description, self._queue_protocol, fc.position, fprotocol[fc.name]
+                    description,
+                    self._queue_protocol,
+                    fc.position,
+                    fprotocol[fc.position],
                 )
 
     async def _queue_protocol(self, flowcell: Union[str, int], fprotocols: dict):
