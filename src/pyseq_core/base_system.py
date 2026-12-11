@@ -67,7 +67,7 @@ class BaseSystem(ABC):
     _pause_event: asyncio.Event = field(init=False, factory=asyncio.Event)
     _loop_stop: bool = field(init=False, default=False)
     _reservation_system: ReservationSystem = field(init=False)
-    # _background_tasks: set = field(init=False, factory=set)
+    _background_tasks: set = field(init=False, factory=set)
 
     def __attrs_post_init__(self):
         # Start async worker
@@ -143,6 +143,40 @@ class BaseSystem(ABC):
         self._queue_dict.update({id: [description, True]})
         self._queue.put_nowait([id, description, func, args, kwargs])
         return id
+
+    def run_now(self, description, func, *args, **kwargs) -> Union[asyncio.Task, None]:
+        """Run a coroutine immediately in the event loop, bypassing the queue.
+
+        Intended for control signals (e.g. waking a task blocked in the queue),
+        not instrument motion: ignores queue order, pause, and cancel_task.
+        """
+        LOGGER.info(f"{self.name} :: Immediate :: {description}")
+        loop = self._worker_task.get_loop()
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+
+        if running is not None and running is not loop:
+            raise RuntimeError("run_now called from a different event loop")
+        if running is None and loop.is_running():
+            # Called from another thread while the system loop runs
+            loop.call_soon_threadsafe(self._spawn, description, func, args, kwargs)
+            return None
+        # Same loop, or loop idle (task starts when the loop resumes)
+        return self._spawn(description, func, args, kwargs)
+
+    def _spawn(self, description, func, args, kwargs) -> asyncio.Task:
+        loop = self._worker_task.get_loop()
+        task = loop.create_task(func(*args, **kwargs), name=description)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._on_background_done)
+        return task
+
+    def _on_background_done(self, task: asyncio.Task):
+        self._background_tasks.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            LOGGER.error(f"{self.name} :: {task.get_name()}: {task.exception()}")
 
     def cancel_task(self, command_id):
         """Cancel a task in the queue."""
@@ -1052,9 +1086,9 @@ class BaseSequencer(BaseSystem):
                 LOGGER.error(e)
                 was_roi_added.append(False)
         # Wake up flowcells waiting for ROIs if no errors
-        if self._roi_manager.roi_condition.locked() and all(was_roi_added):
-            self._roi_manager.roi_condition.notify_all()
-        elif not all(was_roi_added):
+        if any(was_roi_added):
+            self.run_now("Notify ROI waiters", self._roi_manager.notify)
+        if not all(was_roi_added):
             LOGGER.warning("Error adding ROIs, see log")
 
         return sum(was_roi_added)

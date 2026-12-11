@@ -300,6 +300,11 @@ class ROIManager:
         if roi in self.rois(flowcell):
             del self.rois(flowcell)[roi]
 
+    async def notify(self):
+        """Wake all coroutines waiting in `wait_for_rois`."""
+        async with self.roi_condition:
+            self.roi_condition.notify_all()
+
     async def wait_for_rois(self, flowcell: str):
         """Waits for ROIs to be added to a specific flowcell.
 
