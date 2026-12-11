@@ -77,6 +77,7 @@ with open(MACHINE_SETTINGS_PATH, "r") as f:
     all_settings = yaml.safe_load(f)  # Machine config
     machine_name = all_settings["name"]
     HW_CONFIG = all_settings[machine_name]
+    HW_CONFIG["name"] = machine_name
 """Dictionary containing the hardware configuration for the currently selected machine.
 
 This is loaded from the `MACHINE_SETTINGS_PATH` YAML file, specifically the

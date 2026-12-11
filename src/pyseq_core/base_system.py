@@ -719,6 +719,7 @@ def get_roi(func):
 
 @define
 class BaseSequencer(BaseSystem):
+    name: str = field(default=HW_CONFIG["name"])
     _microscope: BaseMicroscope = field(init=False)
     _flowcells: dict[Union[str, int], BaseFlowCell] = field(init=False)
     _reagents_manager: ReagentsManager = field(init=False)
@@ -905,9 +906,13 @@ class BaseSequencer(BaseSystem):
         """Connect to and initiliaze instruments in flow cell, microscope or entire sequencer (default)."""
 
         # Connect to sequencer instruments
+        _systems = self._get_systems_list(systems)
         _ = []
         for instrument in self.iter_instruments:
             _.append(instrument.connect())
+        for s in _systems:
+            for instrument in s.iter_instruments:
+                _.append(instrument.connect())
         await asyncio.gather(*_)
 
         # Initialize sequencer instruments
@@ -917,7 +922,6 @@ class BaseSequencer(BaseSystem):
         await asyncio.gather(*_)
 
         # Initialize sequencer sub systems
-        _systems = self._get_systems_list(systems)
         _ = []
         for s in _systems:
             s.initialize()
@@ -1086,9 +1090,9 @@ class BaseSequencer(BaseSystem):
                 LOGGER.error(e)
                 was_roi_added.append(False)
         # Wake up flowcells waiting for ROIs if no errors
-        if any(was_roi_added):
-            self.run_now("Notify ROI waiters", self._roi_manager.notify)
-        if not all(was_roi_added):
+        if all(was_roi_added):
+            self.run_now(f"Notify {len(was_all_added)} ROIs added", self._roi_manager.notify)
+        else:
             LOGGER.warning("Error adding ROIs, see log")
 
         return sum(was_roi_added)
@@ -1096,7 +1100,7 @@ class BaseSequencer(BaseSystem):
     def new_experiment(
         self, fc_names: Union[str, int], exp_config_path: str, exp_name: str
     ):
-        """Load new experimenet from config file for specified flowcells"""
+        """Load new experiment from config file for specified flowcells"""
         # Pause flowcells
         flowcells = self._get_systems_list(fc_names)
         for fc in flowcells:
@@ -1182,15 +1186,14 @@ class BaseSequencer(BaseSystem):
             for fc in flowcells:
                 # if not check_for_rois(fprotocol[fc.name]) and len(fc.ROIs) == 0:
                 if not check_for_rois(fprotocol[fc.name]):
-                    await self._roi_manager.wait_for_rois(fc.name)
+                    await self._roi_manager.wait_for_rois(fc.position)
 
             # Add steps from protocol to queues
             for fc in flowcells:
                 description = f"Queue protocol on {fc.name}"
                 self.add_task(
-                    description, self._queue_protocol, fc.name, fprotocol[fc.name]
+                    description, self._queue_protocol, fc.position, fprotocol[fc.name]
                 )
-                # self._queue_protocol(fc.name, fprotocol[fc.name])
 
     async def _queue_protocol(self, flowcell: Union[str, int], fprotocols: dict):
         for pname, protocol in fprotocols.items():
