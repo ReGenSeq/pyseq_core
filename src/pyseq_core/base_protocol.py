@@ -285,7 +285,7 @@ class BaseStagePosition(BaseModel):
     @property
     def z_last(self) -> Union[int, float]:
         z_init = self.z_init if self.z_init is not None else 0
-        return z_init + self.z_step * (self.nz-1)
+        return z_init + self.z_step * (self.nz - 1)
 
     @computed_field
     @property
@@ -378,7 +378,7 @@ OpticsParamsType = Type[OpticsParams]
 
 class BaseImageParams(BaseModel):
     optics: OpticsParams
-    image_dir: Path = getcwd()
+    image_path: Path = getcwd()
     nz: PositiveInt
     overlap: PositiveInt
 
@@ -398,7 +398,7 @@ class BaseFocusParams(BaseModel):
     model_config = ConfigDict(use_enum_values=True)
     optics: OpticsParamsType = OpticsParams()
     routine: AF_ROUTINES
-    output: Path = getcwd()
+    focus_path: Path = getcwd()
     tolerance: float  # for RANSAC fitting, distance in microns, ~ size diameter of cell
     coverage: float  # Fraction of tile that should be covered during focusing
     # object_diameter: Union[int, float] # size of objects in um, ie cell diameter

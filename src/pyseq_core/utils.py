@@ -194,6 +194,7 @@ def setup_experiment_path(exp_config: dict, exp_name: str) -> dict:
         else:
             p_ = Path(config_path) / exp_name / p
         p_.mkdir(parents=True, exist_ok=True)
+        # Store resolved path, ROI image/focus params default to it
         exp_config["experiment"][f"{p}_path"] = str(p_)
 
     # Update logger configuration

@@ -396,7 +396,7 @@ class TestMicroscope(BaseMicroscope):
 
     async def _find_focus(self, roi: BaseROI) -> BaseROI:
         LOGGER.debug(f"Fake finding focus using routine {roi.focus.routine}.")
-        LOGGER.debug(f"Saving focus data to {roi.focus.output}.")
+        LOGGER.debug(f"Saving focus data to {roi.focus.focus_path}.")
         roi.focus.z_focus = 0
         roi.stage.z_init = 0
 

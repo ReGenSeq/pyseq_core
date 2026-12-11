@@ -52,3 +52,41 @@ async def test_run_now_bypasses_blocked_queue(BaseTestSequencer):
 
     release.set()
     await seq._queue.join()
+
+
+def _experiment_config(tmp_path):
+    import copy
+    from pyseq_core.utils import DEFAULT_CONFIG, setup_experiment_path
+
+    exp_config = copy.deepcopy(DEFAULT_CONFIG)
+    exp_config["experiment"]["output_path"] = str(tmp_path)
+    exp_config["experiment"]["images_path"] = ""
+    exp_config["experiment"]["focus_path"] = ""
+    return setup_experiment_path(exp_config, "PathTest")
+
+
+def test_roi_paths_default_to_experiment_paths(tmp_path):
+    from pathlib import Path
+    from pyseq_core.roi_manager import get_ROI_models
+
+    ROI = get_ROI_models(_experiment_config(tmp_path))
+    image = ROI.model_fields["image"].default_factory()
+    focus = ROI.model_fields["focus"].default_factory()
+
+    assert Path(image.image_path) == tmp_path / "PathTest" / "images"
+    assert Path(focus.focus_path) == tmp_path / "PathTest" / "focus"
+
+
+def test_roi_paths_explicit_override_kept(tmp_path):
+    from pathlib import Path
+    from pyseq_core.roi_manager import get_ROI_models
+
+    exp_config = _experiment_config(tmp_path)
+    exp_config["focus"]["focus_path"] = str(tmp_path / "custom_focus")
+
+    ROI = get_ROI_models(exp_config)
+    focus = ROI.model_fields["focus"].default_factory()
+    image = ROI.model_fields["image"].default_factory()
+
+    assert Path(focus.focus_path) == tmp_path / "custom_focus"
+    assert Path(image.image_path) == tmp_path / "PathTest" / "images"

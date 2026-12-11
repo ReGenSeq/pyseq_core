@@ -1,7 +1,7 @@
 [experiment]
 name = ""                                                                       # Name of experiment
 output_path = "."                                                               # Base output directory, default=current working directory
-images_path = ""                                                                # Image directory, default = output_path/images
+images_path = ""                                                                 # Image directory, default = output_path/images
 focus_path = ""
 log_path = ""
 roi_path = ""

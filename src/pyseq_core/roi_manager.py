@@ -14,6 +14,7 @@ from warnings import warn
 from typing import Union, Dict, Callable, Type, TYPE_CHECKING
 import logging
 import tomlkit
+from pathlib import Path
 from asyncio import Condition
 
 if TYPE_CHECKING:
@@ -24,7 +25,22 @@ LOGGER = logging.getLogger("PySeq")
 
 def get_ROI_models(exp_config: dict = {}) -> Type[BaseROI]:
     if len(exp_config) > 0:
-        ExperimentModelFactory = ConfigModelFactory(exp_config)
+        # Default ROI image/focus paths to the experiment's image/focus paths,
+        # unless explicitly set in the image/focus sections
+        experiment = exp_config.get("experiment", {})
+        model_config = dict(exp_config)
+        # ROI section -> (ROI field, experiment key)
+        defaults = {
+            "image": ("image_path", "images_path"),
+            "focus": ("focus_path", "focus_path"),
+        }
+        for section_key, (field_name, exp_key) in defaults.items():
+            section = dict(exp_config.get(section_key, {}))
+            if experiment.get(exp_key):
+                section.setdefault(field_name, Path(experiment[exp_key]))
+            model_config[section_key] = section
+
+        ExperimentModelFactory = ConfigModelFactory(model_config)
         StagePosition = ExperimentModelFactory.get_model("stage", BaseStagePosition)
         ImageParams = ExperimentModelFactory.get_model("image", BaseImageParams)
         FocusParams = ExperimentModelFactory.get_model("focus", BaseFocusParams)
