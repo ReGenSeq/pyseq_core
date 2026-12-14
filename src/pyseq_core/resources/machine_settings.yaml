@@ -50,6 +50,7 @@ Test:
     position:
       min_val: 0
       max_val: 50000
+      load: 150
       units: steps
   YStage:
     com:
@@ -61,6 +62,7 @@ Test:
     position:
       min_val: -7000000
       max_val: 7000000
+      load: -7000000
       units: steps
   TiltStage: &tiltstage
     com:
@@ -70,6 +72,7 @@ Test:
     position: &tiltposition
      min_val: 0
      max_val: 30000
+     load: 0
      units: steps
   TiltStage2: 
     <<: *tiltstage

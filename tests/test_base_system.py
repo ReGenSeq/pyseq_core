@@ -204,3 +204,44 @@ def test_get_systems_list(BaseTestSequencer):
     fcs = BaseTestSequencer._get_systems_list()
     fc_ = [_.name for _ in fcs]
     assert fc_ == ["A", "B", "Microscope"]
+
+
+@pytest.mark.asyncio
+async def test_new_experiment_while_task_running(BaseTestSequencer):
+    """Running tasks are no longer in the queue, but flow cell is still busy."""
+    fc = BaseTestSequencer.flowcells["A"]
+    BaseTestSequencer.hold(flowcells="A", duration=0.2 / 60)
+    await asyncio.sleep(0.05)
+    assert fc._queue.empty()
+    with pytest.raises(RuntimeError, match="still running"):
+        BaseTestSequencer.new_experiment("A", "not_read.toml", "test")
+    # Other experiment is not paused
+    assert fc._pause_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_cancel_worker_while_task_running(BaseTestSequencer):
+    """Event loop can't close if worker ignores being cancelled."""
+    fc = BaseTestSequencer.flowcells["A"]
+
+    # Cancelling only the task does not stop the worker
+    BaseTestSequencer.hold(flowcells="A", duration=1)
+    await asyncio.sleep(0.05)
+    fc._current_task.cancel()
+    await asyncio.wait_for(fc._queue.join(), 1)
+    assert not fc._worker_task.done()
+
+    BaseTestSequencer.hold(flowcells="A", duration=1)
+    await asyncio.sleep(0.05)
+    fc._worker_task.cancel()
+    await asyncio.wait([fc._worker_task], timeout=1)
+    assert fc._worker_task.done()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_while_paused(BaseTestSequencer):
+    """Idle systems can shutdown without being started."""
+    BaseTestSequencer.pause()
+    BaseTestSequencer.shutdown()
+    await asyncio.wait_for(BaseTestSequencer._queue.join(), 1)
+    BaseTestSequencer._queue.put_nowait = lambda task: None  # already shutdown

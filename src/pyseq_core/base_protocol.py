@@ -888,7 +888,8 @@ def check_for_rois(fprotocols: dict) -> bool:
 
 def read_user_config(config_path: str) -> dict:
     user_config = tomlkit.parse(open(config_path).read())
-    return deep_merge(user_config, DEFAULT_CONFIG.copy())
+    # deepcopy so experiment settings don't leak into DEFAULT_CONFIG
+    return deep_merge(user_config, deepcopy(DEFAULT_CONFIG))
 
 
 def deep_setdefault(custom_dict: dict, default_dict: dict):

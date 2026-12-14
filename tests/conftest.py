@@ -18,6 +18,7 @@ async def BaseTestSequencer():
     seq.initialize()
 
     await seq._queue.join()
+    assert seq._initialized, "Failed to initialize, see log"
 
     # Sequencer call
     yield seq

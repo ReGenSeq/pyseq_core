@@ -34,6 +34,9 @@ class Monitor:
         monitor.start()
     """
 
+    # True if monitoring is wanted, even if not running yet because instruments
+    # are still initializing. See _running for whether channels are polling.
+    enabled: bool = field(init=False, default=False)
     healthy: dict[str, bool] = field(factory=dict)
     _channels: dict[str, _Channel] = field(factory=dict)
 

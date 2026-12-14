@@ -133,6 +133,18 @@ class BaseStage(BaseInstrument):
         return self.config.get("position", {}).get("max_val")
 
     @cached_property
+    def load_position(self) -> Union[float, int, None]:
+        """The position of the stage for loading/unloading flow cells.
+
+        This value is retrieved from the instrument's configuration settings
+        under the key "position":"load".
+
+        Returns:
+            Union[float, int, None]: The load position, None if not in settings.
+        """
+        return self.config.get("position", {}).get("load")
+
+    @cached_property
     def step(self) -> Union[float, int]:
         """Stage steps between image tiles
 

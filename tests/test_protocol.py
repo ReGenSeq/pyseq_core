@@ -1,7 +1,14 @@
 import pytest
 import importlib
+import logging
 from shutil import copyfile
-from pyseq_core.utils import deep_merge, DEFAULT_CONFIG
+from pyseq_core.base_protocol import read_user_config
+from pyseq_core.utils import (
+    deep_merge,
+    setup_experiment_path,
+    update_logger,
+    DEFAULT_CONFIG,
+)
 import tomlkit
 from copy import deepcopy
 from typing import Any
@@ -137,3 +144,21 @@ async def test_protocol(BaseTestSequencer, tmp_path, caplog):
     await BaseTestSequencer.flowcells["B"].clear_queue()
     await BaseTestSequencer.microscope.clear_queue()
     await BaseTestSequencer.clear_queue()
+
+
+def test_experiments_do_not_change_defaults(tmp_path, monkeypatch):
+    """Each experiment starts from the defaults, not the previous experiment."""
+    # Discard log handlers added by update_logger
+    monkeypatch.setattr(logging.getLogger("PySeq"), "handlers", [])
+    defaults = DEFAULT_CONFIG.unwrap()
+
+    exp_path = tmp_path / "experiment.toml"
+    exp_path.write_text(
+        f"[experiment]\noutput_path = '{tmp_path}'\n[focus]\ntolerance = 1.5\n"
+    )
+    for name in ["first", "second"]:
+        exp_config = setup_experiment_path(read_user_config(exp_path), name)
+        update_logger(exp_config["logging"])
+        assert exp_config["focus"]["tolerance"] == 1.5
+        assert exp_config["experiment"]["log_path"] == str(tmp_path / name / "log")
+        assert DEFAULT_CONFIG.unwrap() == defaults

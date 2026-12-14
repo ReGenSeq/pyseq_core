@@ -65,11 +65,18 @@ class BaseSystem(ABC):
     _config: dict = field(init=False)
     _current_task: asyncio.Task = field(default=None)
     _pause_event: asyncio.Event = field(init=False, factory=asyncio.Event)
+    # Cleared to hold tasks until initialized. Separate from the pause event so
+    # `start` can't release tasks early.
+    _ready_event: asyncio.Event = field(init=False, factory=asyncio.Event)
     _loop_stop: bool = field(init=False, default=False)
     _reservation_system: ReservationSystem = field(init=False)
     _background_tasks: set = field(init=False, factory=set)
+    _monitor: Monitor = field(init=False, factory=Monitor)
+    _initialized: bool = field(init=False, default=False)
 
     def __attrs_post_init__(self):
+        self._ready_event.set()
+
         # Start async worker
         self._worker_task = asyncio.create_task(self._worker())
 
@@ -95,6 +102,10 @@ class BaseSystem(ABC):
             # Get task
             try:
                 id, description, func, args, kwargs = await self._queue.get()
+                # Hold task until initialized
+                await self._ready_event.wait()
+                # Could have been paused while waiting for a task
+                await self._pause_event.wait()
             except asyncio.CancelledError:
                 LOGGER.info(f"{self.name} :: Shutting down")
                 break
@@ -118,6 +129,9 @@ class BaseSystem(ABC):
                     await self._current_task
                     LOGGER.debug(f"{self.name} :: Task {id} :: {description} finished")
                 except asyncio.CancelledError:
+                    if self._worker_task.cancelling():
+                        # Worker was cancelled, not only the task
+                        self._loop_stop = True
                     if "Shutdown" not in description:
                         LOGGER.warning(
                             f"{self.name} :: Task {id} :: {description} cancelled"
@@ -221,6 +235,29 @@ class BaseSystem(ABC):
         """Start or unpause the system queue."""
         LOGGER.info(f"Starting {self.name}")
         self._pause_event.set()
+        self._monitor.enabled = True
+        self._start_monitor()
+
+    def register_monitor_channel(self, name: str, fn: AsyncFn, interval: float) -> None:
+        """Register any async callable for background monitoring of this system."""
+        self._monitor.register(name, fn, interval)
+        self._start_monitor()
+
+    def _start_monitor(self):
+        """Start monitor if system is started and initialized, in either order."""
+        if self._monitor.enabled and self._initialized:
+            self._monitor.start()
+
+    def stop_monitoring(self) -> None:
+        """Stop background monitoring of this system until `start` is called."""
+        self._monitor.enabled = False
+        self._monitor.stop()
+
+    def _set_initialized(self):
+        """Release held tasks and start monitor if system is started."""
+        self._initialized = True
+        self._ready_event.set()
+        self._start_monitor()
 
     @property
     def condition_lock(self):
@@ -256,15 +293,42 @@ class BaseSystem(ABC):
         await asyncio.gather(*_)
 
     async def _initialize(self):
-        """Connect to instruments and initialize system."""
+        """Initialize system."""
+        self._initialized = False
+        await self._initialize_instruments()
+        self._set_initialized()
+
+    async def _initialize_instruments(self):
+        """Initialize all instruments in system, raise an error if any fail."""
+        # Don't poll instruments while they are initializing
+        await self._monitor.stop_and_wait()
+
         LOGGER.info(f"Initializing {self.name}")
-        _ = []
-        for instrument in self.iter_instruments:
-            _.append(instrument.initialize())
-        await asyncio.gather(*_)
+        instruments = self.iter_instruments
+        results = await asyncio.gather(
+            *[instrument.initialize() for instrument in instruments],
+            return_exceptions=True,  # wait for all instruments even if one fails
+        )
+
+        failed = []
+        for instrument, result in zip(instruments, results):
+            if isinstance(result, BaseException):
+                failed.append(instrument.name)
+                LOGGER.error(
+                    f"{self.name} :: {instrument.name} failed to initialize: {result!r}",
+                    exc_info=result,
+                )
+        if failed:
+            raise RuntimeError(f"{self.name} failed to initialize {', '.join(failed)}")
+        LOGGER.info(f"Initialized {self.name}")
 
     async def _shutdown(self):
         """Shutdown the system."""
+
+        # Stop polling instruments
+        self._initialized = False
+        self._monitor.enabled = False
+        await self._monitor.stop_and_wait()
 
         # Cancel pending tasks except shutdown
         await self.clear_queue()
@@ -400,6 +464,35 @@ class BaseMicroscope(BaseSystem):
         """Move the stage ROI x,y,z coordinates."""
         pass
 
+    async def _move_stage_out(self) -> bool:
+        """Move stage out for loading/unloading flow cells.
+
+        Returns:
+            bool: False if stage was not moved because of missing settings.
+        """
+        # Lower stage before moving in x and y
+        stages = {
+            "TiltStage": self.TiltStage,
+            "XStage": self.XStage,
+            "YStage": self.YStage,
+        }
+        missing = [
+            name
+            for name, stage in stages.items()
+            if stage is None or stage.load_position is None
+        ]
+        if missing:
+            LOGGER.warning(
+                f"{self.name} :: Stage not moved out, add position: load to "
+                f"{', '.join(missing)} in machine settings"
+            )
+            return False
+
+        LOGGER.info(f"{self.name} :: Moving stage out")
+        for stage in stages.values():
+            await stage.move(stage.load_position)
+        return True
+
     @abstractmethod
     async def _set_parameters(self, optic_params: OpticsParams):
         """Async set the parameters for the ROI."""
@@ -525,6 +618,15 @@ class BaseFlowCell(BaseSystem):
     _exp_config: dict = field(default=None)
     _protocol_name: str = field(default="")
     _protocol_cycle: int = field(default=1)
+
+    def __extra_post_init__(self):
+        super().__extra_post_init__()
+        if self.TemperatureController is not None:
+            self.register_monitor_channel(
+                f"FlowCell{self.position}_temperature",
+                self.TemperatureController.get_temperature,
+                interval=self.TemperatureController.interval,
+            )
 
     @property
     def position(self) -> str:
@@ -671,7 +773,7 @@ class BaseFlowCell(BaseSystem):
 
     async def _update_protocol_cycle(self):
         self._protocol_cycle += 1
-        
+
     async def _hold(self, duration):
         """Async hold for specified duration in minutes."""
 
@@ -730,7 +832,6 @@ class BaseSequencer(BaseSystem):
     _reagents_manager: ReagentsManager = field(init=False)
     _roi_manager: ROIManager = field(init=False)
     _sys_dict: dict = field(init=False)
-    _monitor: Monitor = field(init=False)
     # _enable: dict = field(factory=dict)
 
     @property
@@ -769,32 +870,24 @@ class BaseSequencer(BaseSystem):
 
         self._pause_event.set()
 
-        # Set up parameter monitor and auto-register flowcell temperature controllers
-        self._monitor = Monitor()
-        for fc_name, fc in self._flowcells.items():
-            if fc.TemperatureController is not None:
-                self._monitor.register(
-                    f"FlowCell{fc_name}_temperature",
-                    fc.TemperatureController.get_temperature,
-                    interval=fc.TemperatureController.interval,
-                )
-
     @abstractmethod
     @_flowcells.default
     def set_flowcells(self):
         # return {fc: TestFlowCell(name=fc) for fc in ["A", "B"]}
         pass
 
-    def register_monitor_channel(self, name: str, fn: AsyncFn, interval: float) -> None:
-        """Register any async callable for background monitoring."""
-        self._monitor.register(name, fn, interval)
-
-    def stop_monitoring(self) -> None:
-        """Stop background monitoring."""
-        self._monitor.stop()
+    def stop_monitoring(self, systems: Union[str, List[str]] = []) -> None:
+        """Stop monitoring flow cell, microscope, or entire sequencer (default)."""
+        for s in self._get_systems_list(systems):
+            s.stop_monitoring()
+        if len(systems) == 0:
+            super().stop_monitoring()
 
     async def _shutdown(self):
-        await self._monitor.stop_and_wait()
+        # Release systems held by a failed initialization so they can shutdown
+        for s in self._get_systems_list():
+            if any("Shutdown" in task[0] for task in s._queue_dict.values()):
+                s._ready_event.set()
         await super()._shutdown()
 
     def pump(
@@ -912,31 +1005,61 @@ class BaseSequencer(BaseSystem):
         """Expose ROIs to light without imaging."""
         self.flowcells[flowcells].expose(roi)
 
+    def initialize(self):
+        """Connect to and initialize all instruments, `start` is not needed.
+
+        Tasks added to flow cells or the microscope are held until initialized.
+        If initialization fails, they are held until a retry succeeds.
+
+        Raises:
+            RuntimeError: If any tasks are queued or running.
+        """
+        systems = self._get_systems_list()
+        # Tasks held by a failed initialization never started, okay to retry
+        busy = [s.name for s in systems if s._queue_dict and s._ready_event.is_set()]
+        if self._queue_dict:
+            busy.append(self.name)
+        if busy:
+            raise RuntimeError(
+                f"Can't initialize, tasks still queued or running on {', '.join(busy)}"
+            )
+
+        for s in systems:
+            s._ready_event.clear()
+            s._initialized = False
+        self._initialized = False
+        super().initialize()
+
     async def _initialize(self, systems: Union[str, List[str]] = []):
         """Connect to and initiliaze instruments in flow cell, microscope or entire sequencer (default)."""
 
-        # Connect to sequencer instruments
         _systems = self._get_systems_list(systems)
+
+        # Don't poll instruments while they are initializing
+        await asyncio.gather(*[s._monitor.stop_and_wait() for s in [self, *_systems]])
+
+        # Connect to instruments
         _ = []
-        for instrument in self.iter_instruments:
-            _.append(instrument.connect())
-        for s in _systems:
+        for s in [self, *_systems]:
             for instrument in s.iter_instruments:
-                _.append(instrument.connect())
+                if instrument.com is not None:
+                    _.append(instrument.connect())
         await asyncio.gather(*_)
 
-        # Initialize sequencer instruments
-        _ = []
-        for instrument in self.iter_instruments:
-            _.append(instrument.initialize())
-        await asyncio.gather(*_)
+        # Initialize sequencer instruments first, then sub systems.
+        # Sub system queues are bypassed because they could be paused.
+        await self._initialize_instruments()
+        results = await asyncio.gather(
+            *[s._initialize_instruments() for s in _systems], return_exceptions=True
+        )
+        failed = [str(r) for r in results if isinstance(r, BaseException)]
+        if failed:
+            raise RuntimeError("; ".join(failed))
 
-        # Initialize sequencer sub systems
-        _ = []
         for s in _systems:
-            s.initialize()
-            _.append(s._queue.join())
-        await asyncio.gather(*_)
+            s._set_initialized()
+        if len(systems) == 0:
+            self._set_initialized()
 
     async def _configure(self, exp_config: dict, systems: Union[str, List[str]] = []):
         """Configure instruments in flow cell, microscope or entire sequencer (default)."""
@@ -948,12 +1071,9 @@ class BaseSequencer(BaseSystem):
         await asyncio.gather(*_)
 
         # Configure sub system instruments
+        # Sub system queues are bypassed because they could be paused.
         _systems = self._get_systems_list(systems)
-        _ = []
-        for s in _systems:
-            s.configure(exp_config)
-            _.append(s._queue.join())
-        await asyncio.gather(*_)
+        await asyncio.gather(*[s._configure(exp_config) for s in _systems])
 
     def pause(self, systems: Union[str, List[str]] = []):
         """Pause flow cell, microscope, or entire sequencer (default)."""
@@ -973,8 +1093,7 @@ class BaseSequencer(BaseSystem):
         for s in _systems:
             s.start()
         if len(systems) == 0:
-            self._pause_event.set()
-            self._monitor.start()
+            super().start()
 
     def shutdown(self, systems: Union[str, List[str]] = []):
         """Shutdown flow cell, microscope, or entire sequencer (default)."""
@@ -982,9 +1101,18 @@ class BaseSequencer(BaseSystem):
         # Check user supplied queues
         _systems = self._get_systems_list(systems)
         for s in _systems:
+            if not s._ready_event.is_set():
+                # Don't run held tasks on uninitialized instruments when released
+                for command_id in s._queue_dict:
+                    s.cancel_task(command_id)
+            if not any(active for _, active in s._queue_dict.values()):
+                # Nothing to run before shutting down, so no reason to stay paused
+                s._pause_event.set()
             s.shutdown()
 
         """Shutdown the system."""
+        if not any(active for _, active in self._queue_dict.values()):
+            self._pause_event.set()
         description = f"Shutdown {self.name}"
         self.add_task(description, self._shutdown)
 
@@ -1116,20 +1244,55 @@ class BaseSequencer(BaseSystem):
         # Pause flowcells
         flowcells = self._get_systems_list(fc_names)
         for fc in flowcells:
-            if not fc._queue.empty():
+            # Not _queue.empty(), the running task is no longer in the queue
+            if fc._queue_dict:
                 raise RuntimeError(
                     f"Flow cell {fc.name} still running, stop flow cell before starting new experiment"
                 )
-            else:
-                fc.pause()
+        for fc in flowcells:
+            fc.pause()
         # Load new experiment
         description = "Load new experiment"
-        self.add_task(description, self._new_experiment, fc_names, exp_config_path, exp_name)
+        self.add_task(
+            description, self._new_experiment, fc_names, exp_config_path, exp_name
+        )
+
+    def _get_busy_systems(self, flowcells: List[BaseFlowCell]) -> List[str]:
+        """Return names of systems with tasks, besides the specified flow cells."""
+        positions = [fc.position for fc in flowcells]
+        busy = [
+            fc.name
+            for fc in self._flowcells.values()
+            if fc.position not in positions and fc._queue_dict
+        ]
+        if self._microscope._queue_dict:
+            busy.append(self._microscope.name)
+        return busy
+
+    async def _move_stage_out(self, flowcells: List[BaseFlowCell]):
+        """Move stage out to load flow cells, unless other systems are in use."""
+        # Flow cells can't use the microscope while the stage is moving
+        async with self._microscope.condition_lock:
+            busy = self._get_busy_systems(flowcells)
+            if busy:
+                LOGGER.warning(
+                    f"Stage not moved out, tasks queued or running on {', '.join(busy)}"
+                )
+            elif await self._microscope._move_stage_out():
+                names = ", ".join(fc.name for fc in flowcells)
+                LOGGER.info(f"Stage is out, ready to load {names}")
 
     async def _new_experiment(
         self, fc_names: Union[str, int], exp_config_path: str, exp_name: str = ""
     ):
         """Load new experiment task."""
+
+        # Initialization already finished, it was queued before this task
+        if not all(s._ready_event.is_set() for s in self._get_systems_list()):
+            raise RuntimeError(
+                "Experiment not loaded because initialization failed. Check the log, "
+                "then initialize and load the experiment again."
+            )
 
         # Read experiment config
         exp_config = read_user_config(exp_config_path)
@@ -1144,8 +1307,14 @@ class BaseSequencer(BaseSystem):
             fc.ROIs = dict()
             fc.reagents = dict()
 
-        # Configure Sequencer
-        await self._configure(exp_config)
+        # Configure sequencer, flow cells being loaded, and microscope
+        systems = [fc.position for fc in flowcells]
+        if self._get_busy_systems(flowcells):
+            # Don't change microscope in the middle of a task
+            self._microscope.configure(exp_config)
+        else:
+            systems.append("microscope")
+        await self._configure(exp_config, systems)
 
         # Add reagents from experiment config to flowcells
         for fc in flowcells:
@@ -1196,6 +1365,8 @@ class BaseSequencer(BaseSystem):
                 continue_new_experiment.append(True)
 
         if all(continue_new_experiment):
+            await self._move_stage_out(flowcells)
+
             # Check if ROIs needed -> wait for ROIs if none in config
             for fc in flowcells:
                 # if not check_for_rois(fprotocol[fc.name]) and len(fc.ROIs) == 0:

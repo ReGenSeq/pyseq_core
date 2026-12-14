@@ -77,12 +77,14 @@ format = "%(asctime)s | %(name)s - %(levelname)s - %(message)s"
 datefmt = "%Y%m%d %H:%M:%Ss"
 
 [logging.handlers.consoleHandler]
+# Change level in experiment config to show more or less on the console
 class = "logging.StreamHandler"
 level = "INFO"
 formatter = "brief"
 stream = "ext://sys.stdout"
 
 [logging.handlers.rotatingHandler]
+# System log, always records everything at DEBUG level
 class = "logging.handlers.TimedRotatingFileHandler"
 level = "DEBUG"
 formatter = "long"
@@ -91,6 +93,7 @@ when = "midnight"
 backupCount = 10
 
 [logging.handlers.fileHandler]
+# Experiment log, change level in experiment config
 class = "logging.FileHandler"
 level = "DEBUG"
 formatter = "long"
@@ -109,7 +112,7 @@ handlers = ["consoleHandler"]
 routines = ["full", "full once", "partial", "partial once"]
 
 [rotate_logs]
-rotate_logs = false                                                             # flag to rotate logs during testing or idleing
+rotate_logs = false                                                             # true = only use system log, no experiment log
 
 [roi_fields]
 LLx = 1.0

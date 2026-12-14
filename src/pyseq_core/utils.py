@@ -1,6 +1,7 @@
 from pathlib import Path
 import tomlkit
 import yaml
+import copy
 import os
 import shutil
 from importlib import resources
@@ -204,49 +205,107 @@ def setup_experiment_path(exp_config: dict, exp_name: str) -> dict:
     return exp_config
 
 
-def update_logger(logger_conf: dict, rotating: bool = False):
-    """Updates the logging configuration based on the `rotating` flag.
+def _level_number(level: Union[str, int]) -> int:
+    """Convert name of logging level to its number."""
+    if isinstance(level, int):
+        return level
+    return logging.getLevelNamesMapping()[level.upper()]
 
-    This function modifies the provided logger configuration dictionary.
-    If `rotating` is True, it configures a `RotatingFileHandler` and removes
-    the standard `FileHandler`. If `rotating` is False, it removes the
-    `RotatingFileHandler` and assumes a standard `FileHandler` is used.
-    Finally, it applies the updated configuration using `logging.config.dictConfig`.
+
+def update_logger(logger_conf: dict, rotating: bool = False):
+    """Applies the logging configuration.
+
+    The rotating system log always records everything at the DEBUG level. If
+    `rotating` is False, messages are also written to the experiment log.
+
+    The level of the PySeq logger is applied to the console and experiment log
+    instead of the logger, otherwise it would also filter the system log.
 
     Args:
         logger_conf (dict): The logging configuration dictionary, typically
-            loaded from a configuration file.
-        rotating (bool, optional): If True, configures a rotating file handler.
-            If False, configures a standard file handler. Defaults to False.
+            loaded from a configuration file. It is not modified.
+        rotating (bool, optional): If True, only log to the rotating system log.
+            If False, also log to the experiment log. Defaults to False.
     """
-    if rotating:
-        # Remove FileHandler if running tests or idleing
-        del logger_conf["handlers"]["fileHandler"]
-        filename = logger_conf["handlers"]["rotatingHandler"]["filename"]
-        filename = Path(filename).expanduser()
-
-        logger_conf["handlers"]["rotatingHandler"]["filename"] = str(filename)
+    if hasattr(logger_conf, "unwrap"):
+        conf = logger_conf.unwrap()  # plain copy of tomlkit table
     else:
-        # Remove RotatingFileHandler during experiment runs
-        del logger_conf["handlers"]["rotatingHandler"]
+        conf = copy.deepcopy(logger_conf)
 
-    logger_conf["loggers"]["PySeq"]["handlers"] = list(logger_conf["handlers"].keys())
+    handlers = conf["handlers"]
+    if rotating:
+        # No experiment log if running tests or idleing
+        del handlers["fileHandler"]
+
+    logger = conf["loggers"]["PySeq"]
+    min_level = _level_number(logger.get("level", "DEBUG"))
+    for name, handler in handlers.items():
+        if name == "rotatingHandler":
+            handler["level"] = "DEBUG"
+            filename = Path(handler["filename"]).expanduser()
+            filename.parent.mkdir(parents=True, exist_ok=True)
+            handler["filename"] = str(filename)
+        else:
+            level = _level_number(handler.get("level", "DEBUG"))
+            handler["level"] = max(level, min_level)
+    logger["level"] = "DEBUG"
+    logger["handlers"] = list(handlers.keys())
 
     if not os.environ.get("PYTEST_VERSION"):
         # Need to import logging.config or get an AttributeError, not sure why.
-        logging.config.dictConfig(logger_conf)
-    else:
+        logging.config.dictConfig(conf)
+    elif not rotating:
         # Add file handler to logger to use caplog in pytest
         # Tried passing disable_existing_loggers = False to dictConfig,
         # But caplog still gets over written
-        logger = logging.getLogger("PySeq")
-        fname = logger_conf["handlers"]["fileHandler"]["filename"]
-        fmt_ = logger_conf["formatters"]["long"]
+        fmt_ = conf["formatters"]["long"]
         fmt = logging.Formatter(fmt=fmt_["format"], datefmt=fmt_["datefmt"])
-        handler = logging.FileHandler(filename=fname)
-        handler.setLevel(logging.DEBUG)
+        handler = logging.FileHandler(filename=handlers["fileHandler"]["filename"])
+        handler.setLevel(handlers["fileHandler"]["level"])
         handler.setFormatter(fmt)
-        logger.addHandler(handler)
+        LOGGER.addHandler(handler)
+
+
+def setup_logging(console_level: Union[str, int, None] = None) -> Path:
+    """Log to the console and the system log, `~/.config/pyseq/logs/pyseq.log`.
+
+    Called automatically when this module is imported. Only call it to change how
+    much is shown on the console, for example "DEBUG" to show every command and
+    response. The system log always records everything.
+
+    Loading a new experiment resets the console to the level in its config.
+
+    Args:
+        console_level (str, int, optional): Minimum level to show on the console.
+            Defaults to the level in default.toml.
+
+    Returns:
+        Path: Path to the system log.
+    """
+    conf = DEFAULT_CONFIG["logging"].unwrap()
+    log_path = Path(conf["handlers"]["rotatingHandler"]["filename"]).expanduser()
+
+    attached = {handler.name: handler for handler in LOGGER.handlers}
+    if "rotatingHandler" in attached:
+        # Already set up, only change console so an experiment log is not dropped
+        if console_level is not None and "consoleHandler" in attached:
+            attached["consoleHandler"].setLevel(_level_number(console_level))
+        return log_path
+
+    if console_level is not None:
+        conf["handlers"]["consoleHandler"]["level"] = console_level
+        conf["loggers"]["PySeq"]["level"] = "DEBUG"
+    # Leave loggers from other libraries alone
+    conf.pop("root", None)
+    conf["disable_existing_loggers"] = False
+    update_logger(conf, rotating=True)
+
+    return log_path
+
+
+if not os.environ.get("PYTEST_VERSION"):
+    # pytest needs its own handlers
+    setup_logging()
 
 
 def map_coms(
