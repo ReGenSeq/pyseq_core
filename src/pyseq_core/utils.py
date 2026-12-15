@@ -3,14 +3,15 @@ import tomlkit
 import yaml
 import copy
 import os
-import shutil
 from importlib import resources
 import logging
 import logging.config  # Need to import, or I get an AttributeError?
 import datetime
 import re
 import inspect
-from typing import Union, TypeVar, Type, List, TYPE_CHECKING
+from typing import Union, TypeVar, Type, List, Optional, TYPE_CHECKING
+
+from pyseq_core import config_sync
 
 if TYPE_CHECKING:
     from pyseq_core.base_com import BaseCOM
@@ -24,11 +25,11 @@ LOGGER = logging.getLogger("PySeq")
 
 
 # Use resource file from a different "pyseq" package
-def get_sequencer_package_path(caller_frame: List[inspect.FrameInfo]) -> Path:
-    """Get the path to the sequencer specific pyseq package being used.
+def get_sequencer_package(caller_frame: List[inspect.FrameInfo]) -> Optional[str]:
+    """Get the name of the sequencer specific pyseq package being used.
 
     Returns:
-        Path to the sequencer specific pyseq package.
+        Name of the sequencer specific pyseq package, None if not found.
     """
 
     pattern = re.compile(r"(pyseq[\w|-|_]+)", re.IGNORECASE)
@@ -39,81 +40,23 @@ def get_sequencer_package_path(caller_frame: List[inspect.FrameInfo]) -> Path:
                 package = m.lower()
                 if package != "pyseq_core":
                     try:
-                        return resources.files(package)
+                        resources.files(package)
+                        return package
                     except ModuleNotFoundError:
                         # pyseq is in filepath, ignore
                         pass
+    return None
 
 
-# RESOURCE_PATH = None
-# if os.environ.get("PYTEST_VERSION") is not None:
-RESOURCE_PATH = get_sequencer_package_path(inspect.stack())
-if RESOURCE_PATH is None:
-    # Fallback to pyseq_core resources in remote tests
-    RESOURCE_PATH = resources.files("pyseq_core")
+def get_sequencer_package_path(caller_frame: List[inspect.FrameInfo]):
+    """Get the path to the sequencer specific pyseq package being used.
 
-
-MACHINE_SETTINGS_PATH = Path.home() / ".config/pyseq/machine_settings.yaml"
-MACHINE_SETTINGS_RESOURCE = RESOURCE_PATH.joinpath("resources/machine_settings.yaml")
-"""Path to the machine-specific hardware configuration YAML file.
-
-This YAML file stores hardware configurations and settings for all the
-instrumentation in the sequencer. Multiple sequencers or versions can be
-stored in one file. The top-level key `name` specifies which sequencer or
-version to use, and its corresponding settings are loaded into `HW_CONFIG`.
-
-If the file does not exist at `~/.config/pyseq/machine_settings.yaml`,
-settings from the sequencer specific or corepackage resources will be copied 
-and used as a fallback.
-"""
-
-if not MACHINE_SETTINGS_PATH.exists():
-    # Copy settings from package if local machine setting do not exist
-    os.makedirs(MACHINE_SETTINGS_PATH.parent, exist_ok=True)
-    os.makedirs(MACHINE_SETTINGS_PATH.parent / "logs", exist_ok=True)
-    # resource_path = resources.files("pyseq_core")
-    shutil.copy(MACHINE_SETTINGS_RESOURCE, MACHINE_SETTINGS_PATH)
-
-with open(MACHINE_SETTINGS_PATH, "r") as f:
-    all_settings = yaml.safe_load(f)  # Machine config
-    machine_name = all_settings["name"]
-    HW_CONFIG = all_settings[machine_name]
-    HW_CONFIG["name"] = machine_name
-"""Dictionary containing the hardware configuration for the currently selected machine.
-
-This is loaded from the `MACHINE_SETTINGS_PATH` YAML file, specifically the
-section identified by the `name` key in that file.
-"""
-
-# --- DEFAULT_CONFIG Configuration ---
-# This section handles the loading of default experiment/software configurations.
-DEFAULT_CONFIG_PATH = Path.home() / ".config/pyseq/default.toml"
-DEFAULT_CONFIG_RESOURCE = RESOURCE_PATH.joinpath("resources/default.toml")
-"""Path to the default experiment configuration TOML file.
-
-If `PYTEST_VERSION` environment variable is set and the machine name
-contains "test" or "virtual", the default configuration from the `pyseq_core`
-package resources is used. Otherwise, it defaults to `~/.config/pyseq/default.toml`.
-"""
-
-if not DEFAULT_CONFIG_PATH.exists():
-    # Copy settings from package if local machine setting do not exist
-    resource_path = resources.files("pyseq_core")
-    shutil.copy(DEFAULT_CONFIG_RESOURCE, DEFAULT_CONFIG_PATH)
-
-# Default settings for experiment/software
-machine_name = machine_name.lower()
-if os.environ.get("PYTEST_VERSION") is not None and ("test" in machine_name):
-    # use default experiment config and machine settings from package resources
-    LOGGER.info("Using package default.toml")
-    DEFAULT_CONFIG_PATH = DEFAULT_CONFIG_RESOURCE
-    # override HW_CONFIG with package resource
-    with open(MACHINE_SETTINGS_RESOURCE, "r") as f:
-        LOGGER.info("Using package machine_settings.yaml")
-        all_settings = yaml.safe_load(f)  # Machine config
-        machine_name = all_settings["name"]
-        HW_CONFIG = all_settings[machine_name]
-        HW_CONFIG["name"] = machine_name
+    Returns:
+        Path to the sequencer specific pyseq package.
+    """
+    package = get_sequencer_package(caller_frame)
+    if package is not None:
+        return resources.files(package)
 
 
 def deep_merge(src_dict: dict, dst_dict: dict) -> dict:
@@ -139,6 +82,97 @@ def deep_merge(src_dict: dict, dst_dict: dict) -> dict:
             dst_dict[k] = v
 
     return dst_dict
+
+
+RESOURCE_PACKAGE = get_sequencer_package(inspect.stack())
+if RESOURCE_PACKAGE is None:
+    # Fallback to pyseq_core resources in remote tests
+    RESOURCE_PACKAGE = "pyseq_core"
+RESOURCE_PATH = resources.files(RESOURCE_PACKAGE)
+
+_PYTEST = os.environ.get("PYTEST_VERSION") is not None
+
+MACHINE_SETTINGS_PATH = Path.home() / ".config/pyseq/machine_settings.yaml"
+MACHINE_SETTINGS_RESOURCE = RESOURCE_PATH.joinpath("resources/machine_settings.yaml")
+"""Path to the machine-specific hardware configuration YAML file.
+
+This YAML file stores hardware configurations and settings for all the
+instrumentation in the sequencer. Multiple sequencers or versions can be
+stored in one file. The top-level key `name` specifies which sequencer or
+version to use, and its corresponding settings are loaded into `HW_CONFIG`.
+
+The local file at `~/.config/pyseq/machine_settings.yaml` is a commented copy
+of the sequencer specific (or core) package resource. Only uncommented lines
+are used, they override the package defaults. The file is regenerated, with
+the overrides kept, when the package resource changes (see `config_sync`).
+"""
+
+DEFAULT_CONFIG_PATH = Path.home() / ".config/pyseq/default.toml"
+DEFAULT_CONFIG_RESOURCE = RESOURCE_PATH.joinpath("resources/default.toml")
+"""Path to the default experiment configuration TOML file.
+
+If `PYTEST_VERSION` environment variable is set and the machine name
+contains "test", the default configuration from the package resources is used.
+Otherwise, uncommented values in `~/.config/pyseq/default.toml` override the
+package defaults.
+"""
+
+_SYNC_MESSAGES: List[config_sync.Message] = []
+"""Messages from syncing the local config files, logged once logging is set up."""
+
+if _PYTEST:
+    # Read local settings without changing them
+    machine_overrides = config_sync.read_overrides(
+        MACHINE_SETTINGS_PATH, MACHINE_SETTINGS_RESOURCE, "yaml"
+    )
+else:
+    os.makedirs(MACHINE_SETTINGS_PATH.parent / "logs", exist_ok=True)
+    _machine_sync = config_sync.sync(
+        MACHINE_SETTINGS_PATH, MACHINE_SETTINGS_RESOURCE, "yaml", RESOURCE_PACKAGE
+    )
+    machine_overrides = _machine_sync.overrides
+    _SYNC_MESSAGES.extend(_machine_sync.messages)
+    _SYNC_MESSAGES.extend(
+        config_sync.sync(
+            DEFAULT_CONFIG_PATH, DEFAULT_CONFIG_RESOURCE, "toml", RESOURCE_PACKAGE
+        ).messages
+    )
+
+
+def _machine_config(package_settings: dict, overrides: dict) -> dict:
+    """Local machine section merged over the package machine section."""
+    machine_name = overrides.get("name", package_settings["name"])
+    package_section = package_settings.get(
+        machine_name, package_settings[package_settings["name"]]
+    )
+    hw_config = deep_merge(
+        config_sync.plain_copy(overrides.get(machine_name) or {}),
+        config_sync.plain_copy(package_section),
+    )
+    hw_config["name"] = machine_name
+    return hw_config
+
+
+# Machine config
+package_settings = yaml.safe_load(MACHINE_SETTINGS_RESOURCE.read_text(encoding="utf-8"))
+HW_CONFIG = _machine_config(package_settings, machine_overrides)
+"""Dictionary containing the hardware configuration for the currently selected machine.
+
+The section of the package `machine_settings.yaml` with the overrides in the
+local `MACHINE_SETTINGS_PATH` merged over it. The section is identified by the
+`name` key.
+"""
+machine_name = HW_CONFIG["name"]
+
+# Default settings for experiment/software
+if _PYTEST and ("test" in machine_name.lower()):
+    # use default experiment config and machine settings from package resources
+    LOGGER.info("Using package default.toml")
+    DEFAULT_CONFIG_PATH = DEFAULT_CONFIG_RESOURCE
+    # override HW_CONFIG with package resource
+    LOGGER.info("Using package machine_settings.yaml")
+    HW_CONFIG = _machine_config(package_settings, {})
+    machine_name = HW_CONFIG["name"]
 
 
 # Read default config and machine settings
@@ -306,6 +340,8 @@ def setup_logging(console_level: Union[str, int, None] = None) -> Path:
 if not os.environ.get("PYTEST_VERSION"):
     # pytest needs its own handlers
     setup_logging()
+# Log config sync messages now that they reach the system log
+config_sync.emit(_SYNC_MESSAGES, LOGGER)
 
 
 def map_coms(

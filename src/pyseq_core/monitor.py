@@ -90,7 +90,7 @@ class Monitor:
             if math.isnan(value):
                 raise ValueError(f"{ch.name} returned NaN")
             self.healthy[ch.name] = True
-            LOGGER.info(f"Monitor :: {ch.name} = {value}")
+            LOGGER.debug(f"Monitor :: {ch.name} = {value}")
         except Exception as exc:
             self.healthy[ch.name] = False
             LOGGER.warning(f"Monitor :: {ch.name} poll failed: {exc}")

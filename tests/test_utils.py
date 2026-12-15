@@ -6,6 +6,7 @@ import sys
 
 import tomlkit
 
+from pyseq_core import config_sync
 from pyseq_core.utils import DEFAULT_CONFIG, update_logger
 
 # Load 2 experiments on a sequencer without hardware
@@ -98,6 +99,20 @@ def test_logs(tmp_path):
         assert f"verbose during {name}" in result.stdout
     # Changing console did not drop the experiment log
     assert "verbose during second" in second
+
+    # Fresh install: local config files are commented copies of the package
+    config = tmp_path / ".config/pyseq"
+    for name, fmt in [("machine_settings.yaml", "yaml"), ("default.toml", "toml")]:
+        text = (config / name).read_text()
+        header = config_sync.parse_header(text)
+        assert header.package == "pyseq_core"
+        resource = importlib.resources.files("pyseq_core") / "resources" / name
+        assert header.sha256 == config_sync.package_hash(resource.read_bytes())
+        lines = text.splitlines()
+        assert all(line == "" or line.startswith("#") for line in lines)
+        assert config_sync.parse_text(text, fmt) == {}
+        assert f"Created {config / name}" in system
+    assert not (config / "backups").exists()
 
 
 def test_logger_level_applies_to_experiment_log(tmp_path, monkeypatch):

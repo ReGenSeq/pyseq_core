@@ -221,4 +221,8 @@ personal_scripts
 
 
 # AI tools
+CLAUDE.md
+.claude/
+CONTEXT.md
+context_docs/
 .qwen

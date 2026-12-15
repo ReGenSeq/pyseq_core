@@ -24,7 +24,7 @@ Test:
   PumpB: 
     <<: *pump
     com: 
-      <<:: *com
+      <<: *com
       address: KLOEHNBA
   ValveA: &reagent_valve
     com:
