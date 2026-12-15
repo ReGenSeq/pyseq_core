@@ -1299,6 +1299,11 @@ class BaseSequencer(BaseSystem):
         # Set up paths for imaging, focusin, and logging and update exp_config
         exp_config = setup_experiment_path(exp_config, exp_name)
         update_logger(exp_config["logging"], exp_config["rotate_logs"]["rotate_logs"])
+        if exp_config.get("image", {}).get("nz") == 1:
+            LOGGER.warning(
+                "Only 1 z plane will be imaged per ROI. To image more planes, "
+                "set [image] nz in the experiment config."
+            )
 
         # Reset rois and reagents
         flowcells = self._get_systems_list(fc_names)

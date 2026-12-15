@@ -13,7 +13,7 @@ from pydantic import (
 )
 from pyseq_core.utils import DEFAULT_CONFIG, HW_CONFIG, deep_merge
 from functools import cached_property, lru_cache
-from typing import Union, Any, Type, Tuple
+from typing import Annotated, Union, Any, Type, Tuple
 from math import ceil, copysign
 from warnings import warn
 import yaml
@@ -23,11 +23,34 @@ from typing_extensions import Self
 from copy import deepcopy
 from os import getcwd
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePath
 
 
 # Set up logging
 LOGGER = logging.getLogger("PySeq")
+
+
+def _field_type(
+    key: str, value: Any, base_model: Union[None, Type[BaseModel]] = None
+) -> Any:
+    """Return the pydantic field type to use for a config value.
+
+    If ``base_model`` declares ``key``, its declared type is used, including any
+    constraint metadata (e.g. ``PositiveInt`` is ``int`` + ``Gt(0)``), so config
+    defaults do not loosen or override the base model's typing.
+
+    Otherwise the type is inferred from the value. Concrete path classes
+    (e.g. ``pathlib.WindowsPath``) are normalized to ``pathlib.Path`` because
+    pydantic cannot generate a schema for them.
+    """
+    if base_model is not None and key in base_model.model_fields:
+        fi = base_model.model_fields[key]
+        if fi.metadata:
+            return Annotated[(fi.annotation, *fi.metadata)]
+        return fi.annotation
+    if isinstance(value, PurePath):
+        return Path
+    return type(value)
 
 
 def custom_params(config: dict) -> dict:
@@ -39,7 +62,7 @@ def custom_params(config: dict) -> dict:
     for k, v in config.items():
         # Handle TOML unwrapped values
         value = v.unwrap() if hasattr(v, "unwrap") else v
-        kwargs[k] = (type(value), value)
+        kwargs[k] = (_field_type(k, value), value)
     return kwargs
 
 
@@ -104,7 +127,7 @@ class ConfigModelFactory:
                     _model = ConfigModelFactory._nested_model(_model_name, value)
                     kwargs[k] = (_model, _model())
                 else:
-                    kwargs[k] = (type(value), value)
+                    kwargs[k] = (_field_type(k, value, base_model), value)
 
         if base_model is None:
             return create_model(model_name, **kwargs)
@@ -380,7 +403,7 @@ class BaseImageParams(BaseModel):
     optics: OpticsParams
     image_path: Path = getcwd()
     nz: PositiveInt
-    overlap: PositiveInt
+    overlap: NonNegativeInt
 
 
 ImageParams = DefaultModelFactory.get_model("image", BaseImageParams)

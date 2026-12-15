@@ -36,8 +36,12 @@ def get_ROI_models(exp_config: dict = {}) -> Type[BaseROI]:
         }
         for section_key, (field_name, exp_key) in defaults.items():
             section = dict(exp_config.get(section_key, {}))
-            if experiment.get(exp_key):
-                section.setdefault(field_name, Path(experiment[exp_key]))
+            # Coerce to Path here: pydantic does not validate field defaults, so a
+            # plain-string TOML value would otherwise stay a str.
+            if section.get(field_name):
+                section[field_name] = Path(section[field_name])
+            elif experiment.get(exp_key):
+                section[field_name] = Path(experiment[exp_key])
             model_config[section_key] = section
 
         ExperimentModelFactory = ConfigModelFactory(model_config)

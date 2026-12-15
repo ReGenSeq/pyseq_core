@@ -121,3 +121,21 @@ async def test_failed_move_does_not_queue_protocol(
     await load(seq, "A", experiment)
     assert "stage is stuck" in caplog.text
     assert not seq.flowcells["A"]._queue_dict
+
+
+NZ_WARNING = "Only 1 z plane will be imaged per ROI"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nz, warned", [(1, True), (2, False)])
+async def test_nz_one_warning(BaseTestSequencer, experiment, caplog, nz, warned):
+    seq = BaseTestSequencer
+    config = tomlkit.parse(experiment.read_text())
+    config["image"]["nz"] = nz
+    experiment.write_text(tomlkit.dumps(config))
+
+    with caplog.at_level(logging.WARNING, logger="PySeq"):
+        await load(seq, "A", experiment)
+
+    assert (NZ_WARNING in caplog.text) is warned
+    await clear(seq)
